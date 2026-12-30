@@ -43,6 +43,9 @@ import { useSnackbar } from "@/app/context/SnackbarContext";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { GC_TIME, STALE_TIME } from "@/app/lib/consts";
 
+const EPF_REF_WARNING =
+  "Couldn't fetch EPF Reference No, so it was left blank.";
+
 export const fetchCompany = async (companyId: string) => {
   const response = await fetch(`/api/companies?companyId=${companyId}`);
   if (!response.ok) {
@@ -273,12 +276,10 @@ const QuickTools = ({
           });
           const result = await response.json();
           const referenceNo = result.referenceNo;
-          if (!referenceNo) {
-            throw new Error("Reference number not found. Please try again.");
-          }
-          return referenceNo;
+          return referenceNo || "";
         } catch (error) {
-          throw new Error("Error fetching EPF Reference No. Please try again.");
+          console.error("Error fetching EPF Reference No:", error);
+          return "";
         }
       };
 
@@ -292,7 +293,10 @@ const QuickTools = ({
         throw new Error(generateData.message || "Failed to generate payments");
       }
 
-      const referenceNo = await fetchReferenceNo();
+      const referenceNo: string = await fetchReferenceNo();
+      if (!referenceNo) {
+        showSnackbar({ message: EPF_REF_WARNING, severity: "warning" });
+      }
       await new Promise((resolve) => setTimeout(resolve, 2000));
 
       const payment = {
@@ -313,14 +317,17 @@ const QuickTools = ({
       if (!saveResponse.ok) {
         throw new Error(saveData.message || "Failed to save payments");
       }
+      return { isReferenceNoMissing: !referenceNo };
     },
-    onSuccess: () => {
+    onSuccess: ({ isReferenceNoMissing }) => {
       queryClient.invalidateQueries({
         queryKey: ["payments", companyId],
       });
       showSnackbar({
-        message: "Payments generated and saved successfully",
-        severity: "success",
+        message: isReferenceNoMissing
+          ? `Payments generated and saved. ${EPF_REF_WARNING}`
+          : "Payments generated and saved successfully",
+        severity: isReferenceNoMissing ? "warning" : "success",
       });
     },
     onError: (error: Error) => {
@@ -332,9 +339,12 @@ const QuickTools = ({
   });
 
   const generatePdfMutation = useMutation({
-    mutationFn: async (
-      pdfType: "salary" | "epf" | "etf" | "payslip" | "all" | "print"
-    ) => {
+    mutationFn: async ({
+      pdfType,
+    }: {
+      pdfType: "salary" | "epf" | "etf" | "payslip" | "all" | "print";
+      keepSnackbar?: boolean;
+    }) => {
       const salaryIds = undefined;
       const response = await fetch("/api/pdf/", {
         method: "POST",
@@ -367,7 +377,9 @@ const QuickTools = ({
       a.click();
       window.URL.revokeObjectURL(url);
     },
-    onSuccess: () => {
+    onSuccess: (_data, { keepSnackbar }) => {
+      // don't replace a warning that is still on screen
+      if (keepSnackbar) return;
       showSnackbar({
         message: "PDF generated successfully",
         severity: "success",
@@ -386,6 +398,8 @@ const QuickTools = ({
     setAutoGenProgress(0);
     setAutoGenStatus("Starting generation process...");
 
+    let isReferenceNoMissing = false;
+
     const steps = [
       {
         name: "Generating Salaries",
@@ -395,12 +409,19 @@ const QuickTools = ({
       {
         name: "Generating Payments",
         progress: 33,
-        mutation: () => generatePaymentsMutation.mutateAsync(),
+        mutation: async () => {
+          const result = await generatePaymentsMutation.mutateAsync();
+          isReferenceNoMissing = result.isReferenceNoMissing;
+        },
       },
       {
         name: "Generating Documents",
         progress: 70,
-        mutation: () => generatePdfMutation.mutateAsync("print"),
+        mutation: () =>
+          generatePdfMutation.mutateAsync({
+            pdfType: "print",
+            keepSnackbar: isReferenceNoMissing,
+          }),
       },
     ];
 
@@ -414,8 +435,10 @@ const QuickTools = ({
       setAutoGenStatus("Generation Complete!");
       setAutoGenProgress(100);
       showSnackbar({
-        message: "All documents generated successfully",
-        severity: "success",
+        message: isReferenceNoMissing
+          ? `All documents generated. ${EPF_REF_WARNING}`
+          : "All documents generated successfully",
+        severity: isReferenceNoMissing ? "warning" : "success",
       });
     } catch (error) {
       showSnackbar({
@@ -733,7 +756,7 @@ const QuickTools = ({
                               variant="outlined"
                               color="primary"
                               onClick={() => {
-                                generatePdfMutation.mutate("print");
+                                generatePdfMutation.mutate({ pdfType: "print" });
                               }}
                               disabled={loading}
                               fullWidth
